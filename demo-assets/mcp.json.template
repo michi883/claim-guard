@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "claimguard": {
+      "command": "/home/sansforensics/claimguard-venv/bin/python",
+      "args": ["-m", "claimguard_mcp.server"],
+      "env": {
+        "PYTHONPATH": "/home/sansforensics/claimguard"
+      }
+    }
+  }
+}

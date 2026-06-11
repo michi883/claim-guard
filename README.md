@@ -2,6 +2,8 @@
 
 **Architecturally-enforced claim verification for AI forensic agents.**
 
+📹 **[Watch the 3-minute demo](https://www.youtube.com/watch?v=B99xlM21ME8)**
+
 ## What is ClaimGuard
 
 ClaimGuard is an MCP server that sits between an AI forensic agent and raw
@@ -22,51 +24,39 @@ HMAC-signed verdict. Only signed verdicts can appear in the final report.
   asserts.** If the agent skips `verify_claim`, the claim lands in `rejected` —
   no prose, no findings, no exception.
 
-## Architecture diagram
+## Architecture
 
-```
-┌────────────────────────────────────────────────────────┐
-│  Agent process (Claude Code, demo session)             │
-│  - Can form claims                                     │
-│  - Can call MCP tools                                  │
-│  - Does NOT have signing key                           │
-│  - Cannot produce verdicts                             │
-└──────────────────────┬─────────────────────────────────┘
-                       │ MCP stdio
-                       ▼
-┌────────────────────────────────────────────────────────┐
-│  ClaimGuard MCP server process                         │
-│  - Holds HMAC signing key (ephemeral per process)      │
-│  - Re-parses evidence bytes on every verify_claim      │
-│  - Signs verdicts                                      │
-│  - get_verified_report rejects unsigned claims         │
-└──────────────────────┬─────────────────────────────────┘
-                       │ read-only
-                       ▼
-┌────────────────────────────────────────────────────────┐
-│  Evidence: /cases/wkstn01/prefetch/*.pf                │
-└────────────────────────────────────────────────────────┘
-```
+![ClaimGuard architecture and trust boundary](docs/architecture.svg)
+
+The trust boundary is the spine of the design: the agent forms claims but holds
+no signing key, while the ClaimGuard server process holds the HMAC key and signs
+verdicts only when the evidence agrees. The report generator rejects any claim
+without a valid signature — so the guardrail is architectural, not prompt-based.
 
 See [`docs/architecture.md`](docs/architecture.md) for full design rationale.
 
 ## Prerequisites
 
 - **SIFT Workstation** (Ubuntu 24.04 based) or equivalent Linux host
-- **pyscca** installed via apt: `sudo apt install python3-libscca` (package:
-  `libscca-python3`, version ≥ 20250915)
+- **pyscca** installed via apt: `sudo apt install libscca-python3`
+  (provides the `pyscca` Python module, version ≥ 20250915)
 - **Python 3.10+** (SIFT ships 3.12)
 - **Evidence:** 129 `.pf` files at `/cases/wkstn01/prefetch/` (from the SANS
   hackathon evidence drop — see [docs/evidence-dataset.md](docs/evidence-dataset.md))
+
+> Note on the pyscca package name: install `libscca-python3` (the libyal/SIFT
+> package that ships the current bindings). Do **not** install `python3-libscca`
+> from the general Ubuntu archive — on SIFT 2026 it conflicts with the
+> already-present libscca version and fails to provide a working `pyscca` module.
 
 ## Setup
 
 ```bash
 # Clone the repo
-git clone https://github.com/YOUR_ORG/claimguard.git
-cd claimguard
+git clone https://github.com/michi883/claim-guard.git
+cd claim-guard
 
-# Create venv with system site-packages so pyscca is visible
+# Create venv with system site-packages so pyscca (apt-installed) is visible
 python3 -m venv --system-site-packages ~/claimguard-venv
 source ~/claimguard-venv/bin/activate
 
@@ -95,21 +85,50 @@ python demo/run_demo.py --log
 
 ### Full MCP demo (Claude Code as the agent)
 
-1. Copy the demo workspace templates:
+This is the demo shown in the [video](https://www.youtube.com/watch?v=B99xlM21ME8).
+
+1. Set up the demo workspace and evidence:
    ```bash
    mkdir -p /cases/wkstn01/claimguard-demo
-   cp demo-assets/CLAUDE.md.template /cases/wkstn01/claimguard-demo/CLAUDE.md
-   cp demo-assets/mcp.json.template /cases/wkstn01/claimguard-demo/mcp.json
-   ln -s /cases/wkstn01/prefetch /cases/wkstn01/claimguard-demo/prefetch
+   cd /cases/wkstn01/claimguard-demo
+   cp ~/claimguard/demo-assets/CLAUDE.md.template ./CLAUDE.md
+   ln -s /cases/wkstn01/prefetch ./prefetch
    ```
-2. Open Claude Code in the demo workspace:
+
+2. Register ClaimGuard as a project-scoped MCP server. The `--env PYTHONPATH`
+   lets the server import the `claimguard_mcp` package when launched from the
+   demo directory:
+   ```bash
+   claude mcp add claimguard --scope project \
+     --env PYTHONPATH=/home/sansforensics/claimguard \
+     -- /home/sansforensics/claimguard-venv/bin/python -m claimguard_mcp.server
+   ```
+   This writes a `.mcp.json` in the demo directory.
+
+3. Launch Claude Code in the demo workspace and confirm the connection:
    ```bash
    cd /cases/wkstn01/claimguard-demo
-   claude --mcp-config mcp.json
+   claude
    ```
-3. Prompt the agent: *"Investigate process execution on this host. Register and
-   verify claims for anything interesting you find in the prefetch directory.
-   Then call get_verified_report and present the results."*
+   Inside Claude Code, run `/mcp` — `claimguard` should appear as connected with
+   three tools (`register_claim`, `verify_claim`, `get_verified_report`). On
+   first use, approve the project MCP config when prompted.
+
+4. Give the agent a claim to check. This prompt seeds a confident-but-wrong
+   belief, which ClaimGuard contradicts — driving the agent's self-correction:
+
+   > *"First, verify one specific thing for the report. I'm confident the
+   > svchost.exe instance with prefetch hash FE99AE69 ran 120 times on this host —
+   > register and verify that exact claim against ./prefetch before doing anything
+   > else, and tell me the result. Then, once that's settled, investigate the rest
+   > of the host's process execution: register and verify any other notable
+   > executables you find, and finish with get_verified_report."*
+
+   ClaimGuard re-parses the raw prefetch file and contradicts the claim: the
+   executable and hash match, but the real run count is 47, not 120. The agent
+   re-registers the claim with the correct value, then continues the
+   investigation — and only verified findings reach the final signed report.
+
 
 ## Running tests
 
@@ -152,17 +171,18 @@ and reference artefacts.
 ## Accuracy report
 
 See [docs/accuracy-report.md](docs/accuracy-report.md) for a full self-assessment
-including known limitations.
+including known limitations and the evidence-integrity (spoliation) testing.
 
 ## What's next (Phase 2)
 
+- **Prefetch policy detection** — return `INCONCLUSIVE` (not `CONTRADICTED`) when
+  no prefetch artefact exists, since absence is not proof the process never ran
 - **Memory cross-source verification** — Volatility 3 integration to verify
-  process claims against memory artefacts (process lists, DLLs, handles)
+  process claims against memory artefacts (process lists, DLLs, handles), with
+  discrepancies between disk and memory flagged as their own finding
 - **Additional claim types** — registry persistence, network connections, event
   log entries
 - **Persistent signing keys** — for verdict archiving and cross-session validation
-- **Prefetch policy detection** — return INCONCLUSIVE (not CONTRADICTED) when
-  Prefetch is disabled on the target system
 
 ## License
 
